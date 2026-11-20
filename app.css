@@ -129,6 +129,7 @@ textarea.field { height: auto; padding: 10px 12px; line-height: 1.4; resize: ver
 .night.free .nt { color: var(--dim); }
 .night.picked .nt { font-weight: 700; }
 .x { width: 36px; height: 36px; flex: none; border-radius: 50%; border: none; background: var(--panel2); font-size: 20px; line-height: 1; padding: 0; }
+.x.armed { width: auto; border-radius: 18px; padding: 0 12px; background: var(--danger); color: #fff; font-size: 15px; font-weight: 700; }
 .scards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 @media (min-width: 700px) { .scards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .scard { text-align: left; border: 3px solid transparent; background: var(--panel); border-radius: 16px; overflow: hidden; display: flex; flex-direction: column; padding: 0; }
@@ -226,7 +227,6 @@ textarea.field { height: auto; padding: 10px 12px; line-height: 1.4; resize: ver
 	#printsheet .pline { min-height: 6.5mm; border-bottom: 0.75pt solid #777; break-inside: avoid; }
 	/* written lines: no rule, just the item; blank lines keep theirs for writing on */
 	#printsheet .pline.filled { min-height: 0; border-bottom: none; padding: 1.2mm 0 0.3mm; }
-	#printsheet .pline.gap { margin-top: 2mm; }
 	#printsheet .pblock { margin-top: 5mm; break-inside: avoid; }
 	#printsheet .pgrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 3mm; }
 }

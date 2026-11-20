@@ -1319,6 +1319,34 @@ function screenPlan() {
 			return null;
 		};
 		var dayOf = function (key) { return o.days.filter(function (d) { return d.key === key; })[0]; };
+		/* A saved dinner (a recipe or something typed) can come off the calendar, leaving the night
+		 * free to pick again. Two taps: × asks "Remove?", a second tap within a few seconds removes. */
+		var takeOffBtn = function (d) {
+			var b = el("button", { type: "button", class: "x", "aria-label": "Take " + d.dinner.title + " off " + d.dayName }, "×");
+			var armed = null;
+			b.addEventListener("click", function () {
+				if (!armed) {
+					b.textContent = "Remove?";
+					b.classList.add("armed");
+					armed = setTimeout(function () { armed = null; b.textContent = "×"; b.classList.remove("armed"); }, 4000);
+					return;
+				}
+				clearTimeout(armed);
+				b.disabled = true;
+				b.textContent = "Removing\u2026";
+				var title = d.dinner.title;
+				call("clearDinner", { day: d.key }).then(function () {
+					changed();
+					d.dinner = null;
+					toast(title + " taken off " + d.dayName + ": the night is free");
+					if (current.name === "plan") draw();
+				}).catch(function (e) {
+					toast("It wasn't removed: " + e.message);
+					if (current.name === "plan") draw();
+				});
+			});
+			return b;
+		};
 		var draw = function () {
 			var planned = 0;
 			nights.textContent = "";
@@ -1328,7 +1356,8 @@ function screenPlan() {
 				nights.appendChild(el("div", { class: "night draggable" + (d.dinner ? " fixed" : p ? " picked" : " free"), "data-key": d.key },
 					el("b", { class: "nd" }, d.label),
 					el("span", { class: "nt" }, d.dinner ? d.dinner.title : p ? p.title || p.text : "Pick from below"),
-					d.dinner ? el("span", { class: "small muted" }, "in calendar")
+					d.dinner ? el("span", { class: "small muted" }, "in calendar") : null,
+					d.dinner ? takeOffBtn(d)
 						: p ? el("button", { type: "button", class: "x", "aria-label": "Remove from " + d.dayName, onclick: function () { delete picks[d.key]; keep(); draw(); } }, "×")
 						: el("button", { type: "button", class: "otherbtn", "aria-label": "Something else on " + d.dayName, onclick: function () { other(d); } }, "Other\u2026")));
 			});
@@ -1877,7 +1906,7 @@ function screenShopping() {
 					var fill = el("div", { class: "pfill" });
 					for (var i = 0; i < 40; i++) fill.appendChild(el("div", { class: "pline" }, ""));
 					return el("div", { class: "pcol" }, el("div", { class: "ptitle" }, c.name), c.lines.map(function (l) {
-						return el("div", { class: "pline" + (l.text ? " filled" : "") + (l.gap ? " gap" : "") }, l.text);
+						return el("div", { class: "pline" + (l.text ? " filled" : "") }, l.text);
 					}), fill);
 				})),
 				p.blocks.map(function (b) {

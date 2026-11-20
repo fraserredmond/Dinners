@@ -285,20 +285,16 @@
 	 * blank lines down to the bottom of the longest.
 	 */
 	function paper(list) {
+		// one line after another down the column: no gaps where a Shop order group changes
 		const ticked = function (g) {
-			let last = null;
-			return g.items.filter(function (x) { return x.ticked && !x.got; }).map(function (x, i) {
-				const line = { text: x.label, gap: i > 0 && x.group !== last };
-				last = x.group;
-				return line;
-			});
+			return g.items.filter(function (x) { return x.ticked && !x.got; }).map(function (x) { return { text: x.label }; });
 		};
-		const blank = function () { return { text: "", gap: false }; };
+		const blank = function () { return { text: "" }; };
 		const columns = list.groups.filter(function (g) { return !g.block; }).map(function (g) {
 			return { name: g.name, lines: ticked(g).concat([blank(), blank()]) };
 		});
 		const blocks = list.groups.filter(function (g) { return g.block; }).map(function (g) {
-			const lines = ticked(g).map(function (l) { return { text: l.text, gap: false }; });
+			const lines = ticked(g);
 			if (!lines.length) return null; // nothing for Bread or Tesco this time: leave it off the page
 			const fill = Math.max(4, Math.ceil(lines.length / 4) * 4);
 			while (lines.length < fill) lines.push(blank());
