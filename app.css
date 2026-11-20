@@ -129,7 +129,6 @@ textarea.field { height: auto; padding: 10px 12px; line-height: 1.4; resize: ver
 .night.free .nt { color: var(--dim); }
 .night.picked .nt { font-weight: 700; }
 .x { width: 36px; height: 36px; flex: none; border-radius: 50%; border: none; background: var(--panel2); font-size: 20px; line-height: 1; padding: 0; }
-.x.armed { width: auto; border-radius: 18px; padding: 0 12px; background: var(--danger); color: #fff; font-size: 15px; font-weight: 700; }
 .scards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 @media (min-width: 700px) { .scards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .scard { text-align: left; border: 3px solid transparent; background: var(--panel); border-radius: 16px; overflow: hidden; display: flex; flex-direction: column; padding: 0; }
@@ -194,6 +193,8 @@ textarea.field { height: auto; padding: 10px 12px; line-height: 1.4; resize: ver
 }
 /* buttons inside the nights list shouldn't take the list's full-width row style */
 .list .x { width: 36px; height: 36px; min-height: 0; padding: 0; border: none; border-radius: 50%; background: var(--panel2); justify-content: center; align-items: center; }
+/* × tapped once on a saved night: "Remove?" in red until a second tap (after the .list .x rule, so it wins) */
+.x.armed, .list .x.armed { width: auto; border-radius: 18px; padding: 0 12px; background: var(--danger); color: #fff; font-size: 15px; font-weight: 700; white-space: nowrap; }
 .list .otherbtn { align-items: center; }
 .night .nd { white-space: nowrap; width: 64px; }
 
