@@ -618,6 +618,15 @@ function loadWeek(force, newer) {
 	return fetchWeek();
 }
 
+/** A night on the Week screen, with a × to take its dinner off (today or later, this week). */
+function dayLine(d, w, compact) {
+	var row = dayRow(d, w, compact);
+	if (!d.dinner || d.isPast) return row;
+	row.classList.add("hasx");
+	return el("div", { class: "dayline" }, row,
+		removeButton("Take " + d.dinner.title + " off " + d.dow + " " + d.num, function () { clearWeekDay(w, d); }));
+}
+
 function dayRow(d, w, compact) {
 	var din = d.dinner;
 	var cls = "day" + (d.isToday ? " today" : d.isPast ? " past" : "") + (!din ? " empty" : din.kind === "nocook" ? " nocook" : "") + (din && din.recipeId ? " hasrecipe" : "");
@@ -634,6 +643,51 @@ function dayRow(d, w, compact) {
 			d.isToday && din && din.recipeId ? chips(din, false) : null),
 		d.isToday && w.tonightPhoto && w.servedToday === d.key && !compact ? photo(w.tonightPhoto) : null,
 		!d.isToday && !d.isPast ? el("span", { class: "hint" }, din && din.recipeId ? "" : "Choose") : null);
+}
+
+/**
+ * A × that takes something off, in two taps: the first turns it into a red "Remove?", a second
+ * within a few seconds does it (remove() returns a promise). Left alone, it goes back to ×.
+ */
+function removeButton(label, remove, text) {
+	var b = el("button", { type: "button", class: "x" + (text ? " xtext" : ""), "aria-label": label }, text || "×");
+	var armed = null;
+	b.addEventListener("click", function (e) {
+		e.stopPropagation();
+		if (b.disabled) return;
+		if (!armed) {
+			b.textContent = "Remove?";
+			b.classList.add("armed");
+			armed = setTimeout(function () { armed = null; b.textContent = text || "×"; b.classList.remove("armed"); }, 4000);
+			return;
+		}
+		clearTimeout(armed);
+		b.disabled = true;
+		b.textContent = "Removing\u2026";
+		remove();
+	});
+	return b;
+}
+
+/** Week screen: takes a night's dinner off (today or later), shown at once, then saved. */
+function clearWeekDay(w, d) {
+	var title = d.dinner.title;
+	var was = d.dinner;
+	d.dinner = null;
+	if (d.isToday) w.tonightPhoto = null;
+	var redraw = function () { keepWeek(w); storePut(storeKey("week", { offset: 0 }), w); show(); };
+	redraw();
+	return call("clearDinner", { day: d.key }).then(function () {
+		// the week shown while it saved may have been fetched before the change: show it again
+		changed();
+		redraw();
+		toast(title + " taken off " + d.dow + " " + d.num + ": the night is free");
+	}).catch(function (e) {
+		d.dinner = was;
+		changed();
+		show();
+		toast("It wasn't removed: " + e.message);
+	});
 }
 
 /* ---------------- drag a night onto another to swap them ----------------
@@ -764,7 +818,7 @@ function bakeRows(d) {
 }
 
 function weekList(w, compact, past) {
-	var days = el("div", { class: "days" + (past ? " pastweek" : "") }, w.days.map(function (d) { return [dayRow(d, w, compact), bakeRows(d)]; }),
+	var days = el("div", { class: "days" + (past ? " pastweek" : "") }, w.days.map(function (d) { return [past ? dayRow(d, w, compact) : dayLine(d, w, compact), bakeRows(d)]; }),
 		past ? null : el("button", { type: "button", class: "next", onclick: function () { go("plan"); } },
 			el("span", { class: "row", style: "width:100%" },
 				el("span", { class: "stack", style: "gap:2px" },
@@ -910,7 +964,7 @@ function screenRecipe(id, dayKey, inWeek) {
 				baking ? bakeDaysList(r) : null,
 				baking ? el("button", { type: "button", class: "btn" + (r.bakeDays && r.bakeDays.length ? "" : " primary"), onclick: function () { bakeOnDay(r); } }, icon("bake"), "Bake on a day")
 					: el("button", { type: "button", class: "btn", onclick: function () { addToNight(r); } }, icon("plus"), "Put on a night"),
-				!baking && day && !moved && day.key >= londonToday() ? el("button", { type: "button", class: "btn primary", onclick: function () { go("swap", { day: day.key }); } }, icon("swap"), "Swap " + day.label + "'s dinner") : null)
+				!baking && day && !moved && day.key >= londonToday() ? el("button", { type: "button", class: "btn primary", onclick: function () { go("swap", { day: day.key }); } }, icon("swap"), "Change " + day.label + "'s dinner") : null)
 		]);
 	}, function (e) { showError(main, e, function () { screenRecipe(id, dayKey, inWeek); }); });
 }
@@ -1157,17 +1211,41 @@ function screenSwap(dayKey) {
 			hits.forEach(function (r) { results.appendChild(pickCard(r, r.minutes ? r.minutes + " min" : "", put(r))); });
 		});
 		var others = o.others.filter(function (x) { return !x.isPast; });
+		var later = o.later || [];
+		var nowTitle = o.now ? o.now.title : "";
+		// a night to move to (empty) or swap with (taken)
+		var nightBtn = function (x) {
+			var msg = !o.now ? x.title + " moved to " + o.day.label : x.title ? "Swapped " + o.day.label + " and " + x.label : nowTitle + " moved to " + x.label;
+			return el("button", { type: "button", disabled: !o.now && !x.title ? true : null, onclick: function () { done(function () { return swapQueued(dayKey, x.key); }, msg); } },
+				el("b", null, x.label), el("span", { class: x.title ? "" : "muted" }, x.title || (o.now ? "Free \u00b7 move it here" : "Nothing planned")));
+		};
+		// not having it tonight: push the week back a night, or take it off
+		var notTonight = null;
+		if (o.now && !o.day.isPast) {
+			var push = o.push || {};
+			var pushBtn = el("button", { type: "button", class: "btn primary", disabled: push.error ? true : null,
+				onclick: function () { done(function () { return call("pushBack", { day: dayKey }); }, "Pushed back a night: " + (push.moves || []).map(function (m) { return m.title + " on " + m.toLabel; }).join(", ")); } },
+				icon("swap"), "Push back a day");
+			var removeBtn = removeButton("Take " + nowTitle + " off " + o.day.label, function () {
+				done(function () { return call("clearDinner", { day: dayKey }); }, nowTitle + " taken off " + o.day.label + ": the night is free");
+			}, "Remove: leave the night free");
+			notTonight = el("section", { class: "stack" }, el("h2", null, "Not having it?"),
+				el("div", { class: "stack", style: "gap:8px" }, pushBtn,
+					push.error ? el("div", { class: "small muted" }, push.error)
+						: el("ul", { class: "pushlist small" }, (push.moves || []).map(function (m) { return el("li", null, el("b", null, m.title), " \u2192 " + m.toLabel); }))),
+				removeBtn);
+		}
 		main.textContent = "";
 		add(main, [
 			el("button", { type: "button", class: "back", onclick: back }, icon("back"), "Cancel"),
-			el("h1", { style: "font-size:24px" }, "Swap " + o.day.label),
+			el("h1", { style: "font-size:24px" }, "Change " + o.day.label),
 			el("div", { class: "muted" }, "Now: ", el("b", { style: "color:var(--text)" }, o.now ? o.now.title : "nothing planned")),
-			// swapping with another night this week is the most likely change, so it comes first
-			others.length ? el("section", { class: "stack" }, el("h2", null, "Swap with another day"),
-				el("div", { class: "list" }, others.map(function (x) {
-					return el("button", { type: "button", onclick: function () { done(function () { return swapQueued(dayKey, x.key); }, "Swapped " + o.day.label + " and " + x.label); } },
-						el("b", null, x.label), el("span", { class: x.title ? "" : "muted" }, x.title || "Nothing planned"));
-				}))) : null,
+			notTonight,
+			// moving to (or swapping with) another night is the most likely change, so it comes next
+			others.length || later.length ? el("section", { class: "stack" }, el("h2", null, o.now ? "Move to another night" : "Bring another night's dinner here"),
+				others.length ? el("div", { class: "list" }, others.map(nightBtn)) : null,
+				later.length ? el("div", { class: "flabel", style: "margin-top:4px" }, later[0].label + " \u2013 " + later[later.length - 1].label) : null,
+				later.length ? el("div", { class: "list" }, later.map(nightBtn)) : null) : null,
 			o.suggestions.length ? el("section", { class: "stack" }, el("h2", null, "Suggestions"),
 				o.suggestions.map(function (r) { return pickCard(r, (r.minutes ? r.minutes + " min \u00b7 " : "") + r.why, put(r)); })) : null,
 			el("section", { class: "stack" }, el("label", { for: "find", class: "lab", style: "font-size:15px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)" }, "Or find a recipe"), search, results),
@@ -1189,6 +1267,19 @@ function pickCard(r, sub, onclick) {
 }
 
 /* ---------------- plan next week ---------------- */
+/** "18:30" -> "6:30pm", "19:00" -> "7pm" */
+function clockText(hhmm) {
+	var p = String(hhmm).split(":").map(Number);
+	var h = p[0] % 12 || 12;
+	return h + (p[1] ? ":" + String(p[1]).padStart(2, "0") : "") + (p[0] < 12 ? "am" : "pm");
+}
+/** An evening event from the family calendar, for a night on Plan: "6:30pm Swimming", "4\u20136pm Football", "until 9pm Party" */
+function eveningText(e) {
+	var when = !e.start ? (e.end ? "until " + clockText(e.end) : "all evening")
+		: e.start < "17:00" && e.end ? clockText(e.start).replace(/(am|pm)$/, e.start < "12:00" === e.end < "12:00" ? "" : "$1") + "\u2013" + clockText(e.end)
+		: clockText(e.start);
+	return when + " " + e.title;
+}
 var DRAFT_KEY = "dinners.plan.";
 function loadDraft(weekStart) {
 	try { return JSON.parse(localStorage.getItem(DRAFT_KEY + weekStart) || "null"); } catch (e) { return null; }
@@ -1322,20 +1413,9 @@ function screenPlan() {
 		/* A saved dinner (a recipe or something typed) can come off the calendar, leaving the night
 		 * free to pick again. Two taps: × asks "Remove?", a second tap within a few seconds removes. */
 		var takeOffBtn = function (d) {
-			var b = el("button", { type: "button", class: "x", "aria-label": "Take " + d.dinner.title + " off " + d.dayName }, "×");
-			var armed = null;
-			b.addEventListener("click", function () {
-				if (!armed) {
-					b.textContent = "Remove?";
-					b.classList.add("armed");
-					armed = setTimeout(function () { armed = null; b.textContent = "×"; b.classList.remove("armed"); }, 4000);
-					return;
-				}
-				clearTimeout(armed);
-				b.disabled = true;
-				b.textContent = "Removing\u2026";
+			return removeButton("Take " + d.dinner.title + " off " + d.dayName, function () {
 				var title = d.dinner.title;
-				call("clearDinner", { day: d.key }).then(function () {
+				return call("clearDinner", { day: d.key }).then(function () {
 					changed();
 					d.dinner = null;
 					toast(title + " taken off " + d.dayName + ": the night is free");
@@ -1345,7 +1425,6 @@ function screenPlan() {
 					if (current.name === "plan") draw();
 				});
 			});
-			return b;
 		};
 		var draw = function () {
 			var planned = 0;
@@ -1359,7 +1438,9 @@ function screenPlan() {
 					d.dinner ? el("span", { class: "small muted" }, "in calendar") : null,
 					d.dinner ? takeOffBtn(d)
 						: p ? el("button", { type: "button", class: "x", "aria-label": "Remove from " + d.dayName, onclick: function () { delete picks[d.key]; keep(); draw(); } }, "×")
-						: el("button", { type: "button", class: "otherbtn", "aria-label": "Something else on " + d.dayName, onclick: function () { other(d); } }, "Other\u2026")));
+						: el("button", { type: "button", class: "otherbtn", "aria-label": "Something else on " + d.dayName, onclick: function () { other(d); } }, "Other\u2026"),
+					// what's on that evening (family calendar): its own line under the night
+					(d.events || []).length ? el("div", { class: "nev" }, d.events.map(eveningText).join(" \u00b7 ")) : null));
 			});
 			count.textContent = planned + " of 7 nights planned";
 			var newPicks = Object.keys(picks).length;
@@ -1500,7 +1581,8 @@ function screenPlan() {
 			el("button", { type: "button", class: "back", onclick: back }, icon("back"), "Back"),
 			el("div", { class: "row", style: "align-items:baseline" }, el("h1", { style: "font-size:24px" }, "Plan " + o.week.range), null),
 			lostNote,
-			el("section", { class: "stack" }, el("div", { class: "row" }, el("h2", null, "The week"), count), nights),
+			el("section", { class: "stack" }, el("div", { class: "row" }, el("h2", null, "The week"), count), nights,
+				o.eveningsNote ? el("div", { class: "small muted" }, o.eveningsNote) : null),
 			el("section", { class: "stack" },
 				el("div", { class: "row" }, el("h2", null, "Suggestions"), el("span", { class: "small muted" }, "Tap one to see it")),
 				bar,

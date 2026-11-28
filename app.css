@@ -61,6 +61,14 @@ h2 { margin: 0; font-size: 15px; letter-spacing: 0.08em; text-transform: upperca
 .day.today .meal { font-size: 20px; }
 .day img { width: 64px; height: 64px; border-radius: 12px; object-fit: cover; flex: none; }
 .day .hint { font-size: 13px; color: var(--muted); }
+/* a night with a × beside its dinner (take it off: two taps) */
+.dayline { position: relative; }
+.dayline .day.hasx { padding-right: 60px; }
+.dayline > .x { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); z-index: 1; }
+/* Change screen: "Remove: leave the night free" (turns into a red Remove? first) */
+.x.xtext { width: auto; height: 44px; border-radius: 12px; padding: 0 16px; font-size: 15px; font-weight: 600; align-self: flex-start; }
+.pushlist { margin: 0; padding-left: 20px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
+.pushlist b { color: var(--text); }
 /* a bake under its day: smaller, tucked in under the dinner, not draggable */
 .bakerow { display: flex; align-items: center; gap: 8px; margin: -4px 0 0 58px; padding: 7px 12px; border-radius: 12px; border: 2px dashed var(--line); background: transparent; color: var(--text); text-align: left; min-height: 40px; }
 .bakerow b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -126,6 +134,9 @@ textarea.field { height: auto; padding: 10px 12px; line-height: 1.4; resize: ver
 .night:last-child { border-bottom: none; }
 .night .nd { width: 60px; flex: none; }
 .night .nt { flex: 1; min-width: 0; }
+/* what's on that evening (family calendar): a line of its own under the night, while planning */
+.night { flex-wrap: wrap; row-gap: 2px; }
+.night .nev { flex-basis: 100%; padding-left: 76px; margin-top: -4px; font-size: 13px; font-weight: 400; color: var(--accenttext); line-height: 1.3; }
 .night.free .nt { color: var(--dim); }
 .night.picked .nt { font-weight: 700; }
 .x { width: 36px; height: 36px; flex: none; border-radius: 50%; border: none; background: var(--panel2); font-size: 20px; line-height: 1; padding: 0; }
