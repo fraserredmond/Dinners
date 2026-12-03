@@ -1656,7 +1656,9 @@ function screenRecipes() {
 /** A small panel up from the bottom of the screen: openSheet("Title", function (close) { return content; }) */
 function openSheet(title, body) {
 	var overlay;
-	var close = function () { overlay.remove(); };
+	var onKey = function (e) { if (e.key === "Escape") close(); }; // a laptop's Escape closes it too
+	var close = function () { overlay.remove(); document.removeEventListener("keydown", onKey); };
+	document.addEventListener("keydown", onKey);
 	overlay = el("div", { class: "overlay", onclick: function (e) { if (e.target === overlay) close(); } },
 		el("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": title },
 			el("div", { class: "row" }, el("h2", { style: "color:var(--text);font-size:20px;letter-spacing:0;text-transform:none" }, title),
@@ -1732,7 +1734,8 @@ function screenShopping() {
 		var doneBtn = el("button", { type: "button", class: "btn primary", onclick: function () { doneShop(); } }, "Done shopping");
 		printBtn.classList.add("printbtn");
 		var printBar = el("div", { class: "stack savebar" }, printBtn, doneBtn);
-		var addSection = el("section", { class: "stack", style: "gap:8px" });
+		// adding something: a + button that stays in reach while the list scrolls, opening the add panel
+		var addFab = el("button", { type: "button", class: "fab", "aria-label": "Add something to the list", onclick: function () { openAdd(); } }, el("span", { class: "fabplus", "aria-hidden": "true" }, "+"), "Add");
 		var viewRow = el("div", { class: "frow" });
 		var info = el("div", { class: "card small" });
 		var setView = function (v) {
@@ -1904,7 +1907,7 @@ function screenShopping() {
 			else if (!addedOnly) add(info, ["Everything for " + s.week.range + " is ticked to buy. ", el("b", null, "Untick what you already have."),
 				fromText(s) ? el("div", { class: "muted", style: "margin-top:4px" }, fromText(s)) : null]);
 			printBar.style.display = addedOnly ? "none" : "";
-			addSection.style.display = shopping ? "none" : "";
+			addFab.style.display = shopping ? "none" : "";
 			groupsEl.textContent = "";
 			var bought = [];
 			list.groups.forEach(function (g) { g.items.forEach(function (x) { if (x.ticked && x.got) bought.push(x); }); });
@@ -1972,7 +1975,11 @@ function screenShopping() {
 			// Often bought: not already on the list
 			oftenEl.textContent = "";
 			(s.often || []).filter(function (o) { return !onList(FridgeShop.itemKey(o.item)); }).slice(0, 8).forEach(function (o) {
-				oftenEl.appendChild(el("button", { type: "button", class: "toggle", onclick: function () { addItem(o.item, o.section || known[FridgeShop.itemKey(o.item)] || FridgeShop.OTHER); } }, "+ " + o.item));
+				oftenEl.appendChild(el("button", { type: "button", class: "toggle", onclick: function () {
+					var sec = o.section || known[FridgeShop.itemKey(o.item)] || FridgeShop.OTHER;
+					addItem(o.item, sec);
+					addedNote.textContent = o.item + " added to " + sec;
+				} }, "+ " + o.item));
 			});
 			drawPaper();
 		};
@@ -2001,32 +2008,105 @@ function screenShopping() {
 		if (old) old.remove();
 		document.body.appendChild(paperEl);
 
-		// adding something
+		// adding something (in a panel from the + button)
 		var input = el("input", { id: "additem", class: "field", type: "text", maxlength: "80", placeholder: "e.g. birthday candles", autocomplete: "off", enterkeyhint: "done" });
 		var chosen = null;
 		var secRow = el("div", { class: "frow" });
+		var suggestEl = el("div", { class: "acl", role: "listbox", "aria-label": "Suggestions" });
+		var addedNote = el("div", { class: "small addednote", role: "status" });
 		var drawSections = function () {
 			secRow.textContent = "";
 			sectionNames.forEach(function (n) {
 				secRow.appendChild(el("button", { type: "button", class: "toggle sec", "aria-pressed": String(chosen === n), onclick: function () { chosen = n; drawSections(); } }, n));
 			});
 		};
-		input.addEventListener("input", function () {
-			touched = true;
-			var k = known[FridgeShop.itemKey(input.value)];
-			if (k && sectionNames.indexOf(k) !== -1) { chosen = k; drawSections(); }
-		});
-		var addNow = function () {
-			var t = input.value.replace(/\s+/g, " ").trim();
-			if (!t) { input.focus(); return; }
-			if (!chosen) { toast("Which section? Tap one below."); return; }
-			addItem(t.charAt(0).toUpperCase() + t.slice(1), chosen);
+		// after adding: a line in the panel (a toast would be hidden behind it), and ready for the next
+		var addedOne = function (msg) {
+			addedNote.textContent = msg;
 			input.value = "";
 			chosen = null;
 			drawSections();
+			drawSuggestions();
+			input.focus();
 		};
+		var addNow = function () {
+			var t = input.value.replace(/\s+/g, " ").trim();
+			if (!t) { input.focus(); return; }
+			if (!chosen) { addedNote.textContent = "Which section? Tap one below."; return; }
+			var name = t.charAt(0).toUpperCase() + t.slice(1);
+			addItem(name, chosen);
+			addedOne(name + " added to " + chosen);
+		};
+		/* Autocomplete: from 4 letters, up to 6 things the app knows (the Ingredients tab, the
+		 * regulars, things added in earlier weeks), matching the start of any word: "chick" finds
+		 * "Chicken thighs", "flou" finds "Gluten-free self-raising flour". Tapping one adds it to
+		 * its section; one already on the list is ticked rather than added twice. */
+		var knownItems = [];
+		(function () {
+			var seen = {};
+			(s.known || []).forEach(function (k) {
+				var key = FridgeShop.itemKey(k[0]);
+				if (!k[0] || seen[key]) return;
+				seen[key] = true;
+				var name = String(k[0]);
+				knownItems.push({ item: name.charAt(0).toUpperCase() + name.slice(1), section: k[1], low: name.toLowerCase() });
+			});
+		})();
+		var suggestFor = function (typed) {
+			var q = typed.replace(/\s+/g, " ").trim().toLowerCase();
+			if (q.length < 4) return [];
+			var re = new RegExp("(^|[\\s\\-(/])" + q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+			return knownItems.filter(function (k) { return re.test(k.low); }).sort(function (a, b) {
+				var sa = a.low.indexOf(q) === 0 ? 0 : 1, sb = b.low.indexOf(q) === 0 ? 0 : 1;
+				return sa - sb || a.low.length - b.low.length || a.low.localeCompare(b.low);
+			}).slice(0, 6);
+		};
+		var pickSuggestion = function (k) {
+			var key = FridgeShop.itemKey(k.item);
+			var on = null;
+			if (list) list.groups.forEach(function (g) { g.items.forEach(function (x) { if (x.key === key) on = x; }); });
+			if (on && on.ticked && !on.got) { addedOne(on.name + " is already on the list"); return; }
+			if (on) { change({ op: "tick", item: on.name }); addedOne(on.name + " ticked to buy"); return; }
+			if (sectionNames.indexOf(k.section) === -1) { // a section the list doesn't have now: pick one
+				input.value = k.item;
+				chosen = null;
+				drawSections();
+				drawSuggestions();
+				addedNote.textContent = "Which section? Tap one below.";
+				return;
+			}
+			addItem(k.item, k.section);
+			addedOne(k.item + " added to " + k.section);
+		};
+		var drawSuggestions = function () {
+			suggestEl.textContent = "";
+			suggestFor(input.value).forEach(function (k) {
+				var on = onList(FridgeShop.itemKey(k.item));
+				suggestEl.appendChild(el("button", { type: "button", class: "acitem", role: "option", onclick: function () { pickSuggestion(k); } },
+					el("b", null, k.item), el("span", { class: "small muted" }, (on ? "on the list \u00b7 " : "") + (k.section || ""))));
+			});
+		};
+		input.addEventListener("input", function () {
+			touched = true;
+			addedNote.textContent = "";
+			var k = known[FridgeShop.itemKey(input.value)];
+			if (k && sectionNames.indexOf(k) !== -1) { chosen = k; drawSections(); }
+			drawSuggestions();
+		});
 		input.addEventListener("keydown", function (e) { if (e.key === "Enter") addNow(); });
 		drawSections();
+		var openAdd = function () {
+			addedNote.textContent = "";
+			openSheet("Add to the list", function () {
+				return el("div", { class: "stack", style: "gap:10px" },
+					el("div", { class: "typerow" }, input, el("button", { type: "button", class: "btn primary usebtn", onclick: addNow }, "Add")),
+					suggestEl, addedNote,
+					el("div", { class: "small muted" }, "Section:"), secRow,
+					s.often && s.often.length ? el("div", { class: "small muted" }, "Often bought:") : null, oftenEl);
+			});
+			drawSuggestions();
+			input.focus(); // straight away (in the tap), so a phone opens its keyboard
+		};
 
 		// "This week · Thu 12 Nov" (its last day, the next big shop) and "Next week · Fri 13 Nov" (its first day)
 		var weekBtn = function (n) {
@@ -2035,11 +2115,6 @@ function screenShopping() {
 				n ? "Next week \u00b7 " + dayText(w.start) : "This week \u00b7 " + dayText(w.start, 6));
 		};
 
-		add(addSection, [
-			el("label", { for: "additem", class: "lab", style: "font-size:15px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:700" }, "Add something"),
-			el("div", { class: "typerow" }, input, el("button", { type: "button", class: "btn primary usebtn", onclick: addNow }, "Add")),
-			el("div", { class: "small muted" }, "Section:"), secRow,
-			s.often && s.often.length ? el("div", { class: "small muted" }, "Often bought:") : null, oftenEl]);
 		draw();
 		main.textContent = "";
 		add(main, [
@@ -2049,8 +2124,8 @@ function screenShopping() {
 			info,
 			shopBtns,
 			groupsEl,
-			addSection,
-			printBar
+			printBar,
+			addFab
 		]);
 		// the Sheet's Shopping list tab follows the list, if it has changed (new dinners, new regulars)
 		syncSheet = function () { if (pending.length || sigOf(rowsToSave()) !== base) save(true); };

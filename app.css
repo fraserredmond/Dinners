@@ -119,6 +119,21 @@ textarea.field { height: auto; padding: 10px 12px; line-height: 1.4; resize: ver
 /* states */
 .loading { padding: 40px 0; text-align: center; color: var(--muted); }
 .error { background: #fdecea; border: 2px solid var(--danger); color: #5c1410; border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+/* Shopping: the + Add button, in reach wherever the list is scrolled (above the tabs on a phone) */
+.fab { position: fixed; right: 18px; bottom: calc(74px + env(safe-area-inset-bottom)); z-index: 6; display: flex; align-items: center; gap: 6px; min-height: 56px; padding: 0 22px 0 18px; border: none; border-radius: 28px; background: var(--text); color: var(--bg); font-size: 17px; font-weight: 700; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25); }
+.fab .fabplus { font-size: 28px; font-weight: 400; line-height: 1; margin-top: -3px; }
+@media (min-width: 1000px) { .fab { right: 32px; bottom: 28px; } }
+/* the list ends clear of the + button */
+body.shopping #main { padding-bottom: 150px; }
+/* Add panel: suggestions under the box, from 4 letters */
+.acl { display: flex; flex-direction: column; border-radius: 14px; overflow: hidden; background: var(--panel); border: 2px solid var(--line); }
+.acl:empty { display: none; }
+.acitem { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-height: 48px; padding: 10px 14px; border: none; border-bottom: 1px solid var(--line); background: none; text-align: left; font-size: 16px; color: var(--text); }
+.acitem:last-child { border-bottom: none; }
+.acitem b { font-weight: 600; }
+.acitem span { flex: none; }
+.addednote { color: var(--accenttext); font-weight: 600; min-height: 1em; }
+.addednote:empty { display: none; }
 #toast { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); background: var(--text); color: #fff; padding: 12px 18px; border-radius: 12px; font-weight: 700; z-index: 10; max-width: calc(100% - 32px); text-align: center; }
 @media (min-width: 1000px) { #toast { bottom: 24px; } }
 .sidehead { font-size: 14px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accenttext); padding: 0 2px 4px; }
@@ -184,7 +199,7 @@ textarea.field { height: auto; padding: 10px 12px; line-height: 1.4; resize: ver
 @media print {
 	@page { size: A4; margin: 14mm 14mm 16mm; }
 	html, body { background: #fff !important; color: #000; font-size: 11.5pt; }
-	.topbar, nav.tabs, #side, #toast, .back, .btn, .round, .overlay, .cog, .rhead img, .eyebrow, .bakedays { display: none !important; }
+	.topbar, nav.tabs, #side, #toast, .back, .btn, .round, .overlay, .cog, .rhead img, .eyebrow, .bakedays, .fab { display: none !important; }
 	.layout, #main, .shell { display: block !important; padding: 0 !important; margin: 0 !important; max-width: none !important; width: auto !important; overflow: visible !important; height: auto !important; }
 	#main > * { margin-bottom: 10pt; }
 	h1 { font-size: 20pt !important; margin: 0 0 4pt; }
