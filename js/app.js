@@ -2037,7 +2037,7 @@ function screenShopping() {
 			addItem(name, chosen);
 			addedOne(name + " added to " + chosen);
 		};
-		/* Autocomplete: from 4 letters, up to 6 things the app knows (the Ingredients tab, the
+		/* Autocomplete: from 3 letters, up to 6 things the app knows (the Ingredients tab, the
 		 * regulars, things added in earlier weeks), matching the start of any word: "chick" finds
 		 * "Chicken thighs", "flou" finds "Gluten-free self-raising flour". Tapping one adds it to
 		 * its section; one already on the list is ticked rather than added twice. */
@@ -2054,7 +2054,7 @@ function screenShopping() {
 		})();
 		var suggestFor = function (typed) {
 			var q = typed.replace(/\s+/g, " ").trim().toLowerCase();
-			if (q.length < 4) return [];
+			if (q.length < 3) return [];
 			var re = new RegExp("(^|[\\s\\-(/])" + q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
 			return knownItems.filter(function (k) { return re.test(k.low); }).sort(function (a, b) {
 				var sa = a.low.indexOf(q) === 0 ? 0 : 1, sb = b.low.indexOf(q) === 0 ? 0 : 1;
