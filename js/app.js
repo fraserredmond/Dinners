@@ -988,7 +988,7 @@ function addToNight(r) {
 		seen[k] = true;
 		return true;
 	});
-	var name = names.slice().sort(function (a, b) { return a.length - b.length; })[0]; // the short name, to start with
+	var name = names[0]; // the recipe's title, to start with (an alias can be picked instead)
 	openSheet("Put " + r.title + " on a night", function (close) {
 		var nameRow = el("div", { class: "frow" });
 		var drawNames = function () {

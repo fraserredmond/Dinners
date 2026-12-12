@@ -166,7 +166,8 @@
 				}
 				const sec = String(ing.section || "").trim();
 				if (sec) line.sections[sec] = (line.sections[sec] || 0) + 1;
-				const name = shortName(r);
+				// which dinners it's for, by their titles (as they're called in the Recipes tab)
+				const name = r.title || shortName(r);
 				if (line.from.indexOf(name) === -1) line.from.push(name);
 			});
 		});
