@@ -149,6 +149,9 @@ body.shopping #main { padding-bottom: 150px; }
 .night:last-child { border-bottom: none; }
 .night .nd { width: 60px; flex: none; }
 .night .nt { flex: 1; min-width: 0; }
+/* a night with a recipe: tap its name to open it */
+.night .ntlink { cursor: pointer; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.night .ntlink::after { content: " \203A"; color: var(--muted); font-weight: 700; display: inline-block; margin-left: 4px; text-decoration: none; }
 /* what's on that evening (family calendar): a line of its own under the night, while planning */
 .night { flex-wrap: wrap; row-gap: 2px; }
 .night .nev { flex-basis: 100%; padding-left: 76px; margin-top: -4px; font-size: 13px; font-weight: 400; color: var(--accenttext); line-height: 1.3; }

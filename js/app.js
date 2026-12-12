@@ -1410,6 +1410,20 @@ function screenPlan() {
 			return null;
 		};
 		var dayOf = function (key) { return o.days.filter(function (d) { return d.key === key; })[0]; };
+		/* A night's name. One with a recipe (picked, or saved in the calendar) opens it: tap the
+		 * name, and Back comes back to the plan as it was. Dragging a night still works from it
+		 * (the tap at the end of a drag is ignored). A picked night isn't in the calendar yet, so
+		 * its recipe opens on its own rather than "for that night". */
+		var nightName = function (d, p) {
+			var text = d.dinner ? d.dinner.title : p ? p.title || p.text : "Pick from below";
+			var id = d.dinner ? d.dinner.recipeId : p ? p.id : null;
+			if (!id) return el("span", { class: "nt" }, text);
+			var open = function () { keep(); go("recipe", d.dinner ? { id: id, day: d.key } : { id: id }); };
+			var name = el("span", { class: "nt ntlink", role: "link", tabindex: "0", "aria-label": "Open " + text }, text);
+			name.addEventListener("click", open);
+			name.addEventListener("keydown", function (e) { if (e.key === "Enter") open(); });
+			return name;
+		};
 		/* A saved dinner (a recipe or something typed) can come off the calendar, leaving the night
 		 * free to pick again. Two taps: × asks "Remove?", a second tap within a few seconds removes. */
 		var takeOffBtn = function (d) {
@@ -1434,7 +1448,7 @@ function screenPlan() {
 				if (d.dinner || p) planned++;
 				nights.appendChild(el("div", { class: "night draggable" + (d.dinner ? " fixed" : p ? " picked" : " free"), "data-key": d.key },
 					el("b", { class: "nd" }, d.label),
-					el("span", { class: "nt" }, d.dinner ? d.dinner.title : p ? p.title || p.text : "Pick from below"),
+					nightName(d, p),
 					d.dinner ? el("span", { class: "small muted" }, "in calendar") : null,
 					d.dinner ? takeOffBtn(d)
 						: p ? el("button", { type: "button", class: "x", "aria-label": "Remove from " + d.dayName, onclick: function () { delete picks[d.key]; keep(); draw(); } }, "×")
