@@ -1738,7 +1738,18 @@ function screenShopping() {
 		var state = stateOf(s.saved);
 		pending.forEach(function (op) { applyShopChange(state, op); });
 		var known = {};
-		(s.known || []).forEach(function (k) { known[FridgeShop.itemKey(k[0])] = k[1]; });
+		(s.known || []).forEach(function (k) { known[FridgeShop.itemKey(plainItemName(k[0]))] = k[1]; });
+		// Often bought, with "Cucumber (more)" from earlier weeks counted as Cucumber
+		var oftenItems = [];
+		(function () {
+			var seen = {};
+			(s.often || []).forEach(function (o) {
+				var item = plainItemName(o.item), key = FridgeShop.itemKey(item);
+				if (!item || seen[key]) return;
+				seen[key] = true;
+				oftenItems.push({ item: item, section: o.section });
+			});
+		})();
 		var sectionNames = s.sections.map(function (x) { return x.name; });
 		var list = null;
 		var groupsEl = el("div", { class: "stack", style: "gap:16px" });
@@ -1830,15 +1841,41 @@ function screenShopping() {
 			draw(); save();
 			if (leftoverWeek() === s.week.start && !list.count) rememberLeftovers(s.week.start, 0);
 		};
-		var onList = function (key) { return list.groups.some(function (g) { return g.items.some(function (x) { return x.key === key; }); }); };
+		var lineFor = function (key) {
+			var on = null;
+			if (list) list.groups.forEach(function (g) { g.items.forEach(function (x) { if (x.key === key) on = x; }); });
+			return on;
+		};
+		/* Something bought already (2 cucumbers at the big shop) and wanted again mid-week: a new
+		 * line, "Cucumber (more)", to buy, rather than adding to the one that's crossed off. If that
+		 * gets bought too, the next is "Cucumber (more 2)". */
+		var nameToAdd = function (item) {
+			var on = lineFor(FridgeShop.itemKey(item));
+			if (!on || !on.got) return item;
+			var base = plainItemName(item);
+			for (var n = 1; n < 50; n++) {
+				var name = base + (n === 1 ? " (more)" : " (more " + n + ")");
+				var x = lineFor(FridgeShop.itemKey(name));
+				if (!x || !x.got) return name;
+			}
+			return item;
+		};
+		// on the list to buy (ticked or not); something only bought already doesn't count
+		var onList = function (item) { var x = lineFor(FridgeShop.itemKey(nameToAdd(item))); return Boolean(x && !x.got); };
 		var toggle = function (x) { change({ op: x.ticked ? "untick" : "tick", item: x.name }); };
 		var removeAdded = function (x) {
 			change({ op: "remove", item: x.name });
 			toast(x.name + " taken off");
 		};
+		// returns what to say about it
 		var addItem = function (item, section) {
-			change({ op: "add", item: item, section: section });
-			toast(item + " added to " + section);
+			var name = nameToAdd(item);
+			var waiting = name !== item ? lineFor(FridgeShop.itemKey(name)) : null; // "Cucumber (more)" on already
+			if (waiting && waiting.ticked) { toast(name + " is already on the list"); return name + " is already on the list"; }
+			change({ op: "add", item: name, section: section });
+			var msg = name + " added to " + section + (name !== item ? ", apart from the ones bought already" : "");
+			toast(msg);
+			return msg;
 		};
 		// a different amount: 1 bag of carrots, not the 3 carrots the recipes need; 2 milk this week, not 3
 		var editQty = function (x) {
@@ -1988,11 +2025,10 @@ function screenShopping() {
 				el("button", { type: "button", class: "toggle", onclick: afterPrintout }, "Done shopping\u2026")]);
 			// Often bought: not already on the list
 			oftenEl.textContent = "";
-			(s.often || []).filter(function (o) { return !onList(FridgeShop.itemKey(o.item)); }).slice(0, 8).forEach(function (o) {
+			oftenItems.filter(function (o) { return !onList(o.item); }).slice(0, 8).forEach(function (o) {
 				oftenEl.appendChild(el("button", { type: "button", class: "toggle", onclick: function () {
 					var sec = o.section || known[FridgeShop.itemKey(o.item)] || FridgeShop.OTHER;
-					addItem(o.item, sec);
-					addedNote.textContent = o.item + " added to " + sec;
+					addedNote.textContent = addItem(o.item, sec);
 				} }, "+ " + o.item));
 			});
 			drawPaper();
@@ -2048,8 +2084,7 @@ function screenShopping() {
 			if (!t) { input.focus(); return; }
 			if (!chosen) { addedNote.textContent = "Which section? Tap one below."; return; }
 			var name = t.charAt(0).toUpperCase() + t.slice(1);
-			addItem(name, chosen);
-			addedOne(name + " added to " + chosen);
+			addedOne(addItem(name, chosen));
 		};
 		/* Autocomplete: from 3 letters, up to 6 things the app knows (the Ingredients tab, the
 		 * regulars, things added in earlier weeks), matching the start of any word: "chick" finds
@@ -2059,10 +2094,10 @@ function screenShopping() {
 		(function () {
 			var seen = {};
 			(s.known || []).forEach(function (k) {
-				var key = FridgeShop.itemKey(k[0]);
-				if (!k[0] || seen[key]) return;
+				var name = plainItemName(String(k[0] || "")); // "Cucumber (more)" from an earlier week is just Cucumber
+				var key = FridgeShop.itemKey(name);
+				if (!name || seen[key]) return;
 				seen[key] = true;
-				var name = String(k[0]);
 				knownItems.push({ item: name.charAt(0).toUpperCase() + name.slice(1), section: k[1], low: name.toLowerCase() });
 			});
 		})();
@@ -2076,11 +2111,9 @@ function screenShopping() {
 			}).slice(0, 6);
 		};
 		var pickSuggestion = function (k) {
-			var key = FridgeShop.itemKey(k.item);
-			var on = null;
-			if (list) list.groups.forEach(function (g) { g.items.forEach(function (x) { if (x.key === key) on = x; }); });
+			var on = lineFor(FridgeShop.itemKey(nameToAdd(k.item))); // bought already: a new line for more
 			if (on && on.ticked && !on.got) { addedOne(on.name + " is already on the list"); return; }
-			if (on) { change({ op: "tick", item: on.name }); addedOne(on.name + " ticked to buy"); return; }
+			if (on && !on.got) { change({ op: "tick", item: on.name }); addedOne(on.name + " ticked to buy"); return; }
 			if (sectionNames.indexOf(k.section) === -1) { // a section the list doesn't have now: pick one
 				input.value = k.item;
 				chosen = null;
@@ -2089,15 +2122,15 @@ function screenShopping() {
 				addedNote.textContent = "Which section? Tap one below.";
 				return;
 			}
-			addItem(k.item, k.section);
-			addedOne(k.item + " added to " + k.section);
+			addedOne(addItem(k.item, k.section));
 		};
 		var drawSuggestions = function () {
 			suggestEl.textContent = "";
 			suggestFor(input.value).forEach(function (k) {
-				var on = onList(FridgeShop.itemKey(k.item));
+				var on = onList(k.item);
+				var bought = !on && lineFor(FridgeShop.itemKey(k.item));
 				suggestEl.appendChild(el("button", { type: "button", class: "acitem", role: "option", onclick: function () { pickSuggestion(k); } },
-					el("b", null, k.item), el("span", { class: "small muted" }, (on ? "on the list \u00b7 " : "") + (k.section || ""))));
+					el("b", null, k.item), el("span", { class: "small muted" }, (on ? "on the list \u00b7 " : bought ? "bought already \u00b7 " : "") + (k.section || ""))));
 			});
 		};
 		input.addEventListener("input", function () {
@@ -2150,6 +2183,9 @@ function screenShopping() {
 }
 
 /** One change to the shopping list, on its state: tick, untick, add or remove (an added thing). */
+// "Cucumber (more)", "Cucumber (more 2)": a second lot of something bought already; the thing itself is Cucumber
+function plainItemName(name) { return String(name || "").replace(/\s*\(more(?: \d+)?\)\s*$/i, "").trim(); }
+
 function applyShopChange(state, op) {
 	var key = FridgeShop.itemKey(op.item);
 	var other = function (n) { return FridgeShop.itemKey(n) !== key; };
