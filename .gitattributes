@@ -1,0 +1,3 @@
+# Linux line endings, even checked out on Windows (scale.js is compared with the fridge's copy)
+* text=auto eol=lf
+*.png binary

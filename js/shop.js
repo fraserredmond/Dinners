@@ -92,6 +92,34 @@
 		});
 	}
 
+	/** A line's totals as amounts to buy: [{ q, u }], whole things rounded up */
+	function partsOf(totals) {
+		return Object.keys(totals).sort().map(function (u) {
+			let q = totals[u];
+			if (WHOLE.indexOf(u) !== -1) q = Math.ceil(q - 1e-9);
+			return { q: q, u: u };
+		});
+	}
+
+	/* How much was needed when something was bought, kept with it ("9", "450 g", "20 ml + 2 tsp",
+	 * or "some" when there was no amount), so it's known if a dinner added later needs more. */
+	function needText(parts) {
+		return parts.map(function (p) { return Math.round(p.q * 1000) / 1000 + (p.u ? " " + p.u : ""); }).join(" + ") || "some";
+	}
+	/** The same as totals ({ "": 9 }), or null if it isn't known (bought before this was kept). */
+	function needTotals(text) {
+		const s = String(text || "").trim();
+		if (!s) return null;
+		const out = {};
+		if (s === "some") return out;
+		const ok = s.split(" + ").every(function (part) {
+			const m = /^(\d+(?:\.\d+)?)(?: ([a-z]+))?$/.exec(part.trim());
+			if (m) out[m[2] || ""] = (out[m[2] || ""] || 0) + Number(m[1]);
+			return Boolean(m);
+		});
+		return ok ? out : null;
+	}
+
 	/** The shortest name for a recipe: "Ribollita" rather than "Tuscan Ribollita Inspired Soup". */
 	function shortName(r) {
 		return [r.title].concat(r.aliases || []).filter(Boolean)
@@ -133,6 +161,7 @@
 	 * input: {
 	 *   dinners: [{ day, recipeId, bake? }], recipes: { id: { title, aliases, servings, asWritten?, ingredients: [...] } },
 	 *   household, regulars: [{ item, qty, section }], added: [{ item, qty, section }],
+	 *   got: [items bought], gotQtys: { item: how much was needed when it was bought (needText) },
 	 *   unticked: [keys], sections: [{ name, order, onPaper }], order: [{ section, order, words }]
 	 * }
 	 * Returns { groups: [{ name, block, items: [{ key, name, qty, label, section, from, source, ticked }] }], count }
@@ -199,6 +228,9 @@
 		Object.keys(input.qtys || {}).forEach(function (k) { const v = String(input.qtys[k] || "").trim(); if (v) own[itemKey(k)] = v; });
 		(input.unticked || []).forEach(function (k) { unticked[itemKey(k)] = true; });
 		(input.ticked || []).forEach(function (k) { ticked[itemKey(k)] = true; });
+		const bought = {}; // key -> how much was needed when it was bought, as totals
+		Object.keys(input.gotQtys || {}).forEach(function (k) { bought[itemKey(k)] = needTotals(input.gotQtys[k]); });
+		moreNeeded(lines, got, bought);
 		const rules = orderRules(input.order);
 		const sections = (input.sections || []).slice().sort(function (a, b) { return (Number(a.order) || 999) - (Number(b.order) || 999); });
 		const known = {};
@@ -210,23 +242,23 @@
 			let section = OTHER, most = 0;
 			Object.keys(line.sections).forEach(function (s) { if (line.sections[s] > most) { most = line.sections[s]; section = known[plain(s)] || s; } });
 			// a plural name when there's more than one
-			const units = Object.keys(line.totals);
-			const parts = units.sort().map(function (u) {
-				let q = line.totals[u];
-				if (WHOLE.indexOf(u) !== -1) q = Math.ceil(q - 1e-9);
-				return { q: q, u: u };
-			});
-			const many = units.length !== 1 || units[0] !== "" || line.totals[""] > 1;
+			const need = partsOf(line.totals);
+			// something bought shows how much was bought, whatever the recipes need now
+			const totals = got[key] && bought[key] ? bought[key] : line.totals;
+			const parts = partsOf(totals);
+			const units = Object.keys(totals);
+			const many = units.length !== 1 || units[0] !== "" || totals[""] > 1;
 			const plural = line.names.filter(function (n) { return /s$/i.test(n); })[0];
 			let name = line.names[0] || key;
 			if (!many) name = Scale.singular(name);
 			else if (plural && line.source === "dinner") name = plural;
+			name += line.suffix || "";
 			const auto = qtyOf(parts, line.extra);
 			const mine = own[key]; // an amount you changed it to, e.g. 1 bag of carrots, not 3 carrots
 			const label = mine ? ownLabel(capital(name), mine) : labelOf(capital(name), parts, line.extra);
 			// a spoonful of soy sauce: on the list to check, but not ticked unless you tick it
-			const check = line.source === "dinner" && !line.alsoAdded && !line.regular && smallAmount(parts);
-			const place = placeOf(key, section, rules);
+			const check = line.source === "dinner" && !line.alsoAdded && (line.maybe || (!line.regular && smallAmount(parts)));
+			const place = placeOf(line.baseKey || key, section, rules);
 			return {
 				key: key,
 				name: capital(name),
@@ -241,6 +273,9 @@
 				added: line.source === "added" || Boolean(line.alsoAdded),
 				ticked: check ? Boolean(ticked[key]) : !unticked[key],
 				got: Boolean(got[key]),
+				need: needText(need), // kept with it when it's bought
+				gotQty: got[key] && bought[key] ? needText(partsOf(bought[key])) : "",
+				extra: Boolean(line.extraNeed), // more of something bought already
 				group: place[0] + ":" + place[1],
 				place: place
 			};
@@ -269,6 +304,47 @@
 			count: toBuy.filter(function (x) { return !x.got; }).length, // still to get
 			gotCount: toBuy.filter(function (x) { return x.got; }).length
 		};
+	}
+
+	/**
+	 * A dinner added (or changed) after the shop can need more of something that's been bought:
+	 * 15 garlic cloves now, 9 bought. The other 6 go on a line of their own to buy, "Garlic cloves
+	 * (more)", and "(more 2)" once that's been bought too: the same names as adding more by hand.
+	 * For something bought every week it's only "check the cupboard" (3 milk probably covers it).
+	 */
+	function moreNeeded(lines, got, bought) {
+		Object.keys(lines).forEach(function (key) {
+			const line = lines[key];
+			if (!got[key] || !bought[key] || line.names.some(function (n) { return /\(more(?: \d+)?\)\s*$/i.test(n); })) return;
+			const left = {};
+			partsOf(line.totals).forEach(function (p) { left[p.u] = p.q; });
+			const take = function (t) { Object.keys(t).forEach(function (u) { if (left[u]) left[u] -= t[u]; }); };
+			const more = function (suffix, totals) {
+				return { names: line.names.slice(), suffix: suffix, baseKey: key, totals: totals, loose: false, sections: line.sections, source: "dinner",
+					from: line.from.filter(function (f) { return f !== "Every week" && f !== "Added"; }), maybe: Boolean(line.regular), extraNeed: true };
+			};
+			take(bought[key]);
+			for (let n = 1; n < 50; n++) {
+				const suffix = n === 1 ? " (more)" : " (more " + n + ")";
+				const k = itemKey(line.names[0] + suffix);
+				if (got[k]) { // that lot's been bought as well
+					if (bought[k]) {
+						if (!lines[k]) lines[k] = more(suffix, bought[k]);
+						take(bought[k]);
+					}
+					continue;
+				}
+				const rest = {};
+				Object.keys(left).forEach(function (u) { if (left[u] > 1e-6) rest[u] = left[u]; });
+				if (Object.keys(rest).length) {
+					if (lines[k]) { // on the list already, added by hand
+						Object.keys(rest).forEach(function (u) { lines[k].totals[u] = (lines[k].totals[u] || 0) + rest[u]; });
+						lines[k].extraNeed = true;
+					} else lines[k] = more(suffix, rest);
+				}
+				break;
+			}
+		});
 	}
 
 	/** Bread and Tesco go across the page below the aisles; the On paper column can say otherwise. */

@@ -116,12 +116,20 @@ function changed() {
  * screen. If one fails, the ones after it (made on top of it) aren't sent either.
  */
 var swapChain = Promise.resolve();
-function swapQueued(keyA, keyB) {
-	var p = swapChain.then(function () { return call("swapDays", { dayA: keyA, dayB: keyB }); });
+function swapQueued(keyA, keyB, seenA, seenB) {
+	var p = swapChain.then(function () { return call("swapDays", { dayA: keyA, dayB: keyB, expectA: seenA, expectB: seenB }); });
 	swapChain = p;
 	p.catch(function () { if (swapChain === p) swapChain = Promise.resolve(); });
 	return p;
 }
+
+/**
+ * What a night was showing when it's changed, sent with the change: if the calendar has something
+ * else by then (another phone changed it), the Sheet does nothing and answers CHANGED.
+ */
+function expectOf(dinner) { return dinner && dinner.title ? { title: dinner.title, recipeId: dinner.recipeId || null } : null; }
+/** Why a change wasn't made: the Sheet's own words when the night had changed, else after `start`. */
+function whyNot(start, e) { return e.code === "CHANGED" ? e.message : start + e.message; }
 
 /**
  * Loads a screen: render(data, fresh) runs at once with the kept copy (fresh = false), then
@@ -421,12 +429,31 @@ function otherDinner(quick, onPick) {
 }
 
 var toastTimer;
-function toast(text) {
+/** A line at the bottom for a moment. With undo (a function), an Undo button too, and it stays longer. */
+function toast(text, undo) {
 	var t = document.getElementById("toast");
 	t.textContent = text;
+	t.classList.toggle("withundo", Boolean(undo));
+	if (undo) t.appendChild(el("button", { type: "button", class: "undo", onclick: function () { t.classList.add("hidden"); undo(); } }, "Undo"));
 	t.classList.remove("hidden");
 	clearTimeout(toastTimer);
-	toastTimer = setTimeout(function () { t.classList.add("hidden"); }, 2800);
+	toastTimer = setTimeout(function () { t.classList.add("hidden"); }, undo ? 10000 : 2800);
+}
+/** What Undo does: send() asks the Sheet, then the week or plan on screen is shown again. */
+function undoBy(send, msg) {
+	return function () {
+		var after = function (text) {
+			changed();
+			if (!sheetOpen && current.name === "plan") show();
+			else if (!sheetOpen) showChange();
+			toast(text);
+		};
+		send().then(function () { after(msg); }).catch(function (e) { after("It couldn't be undone: " + e.message); });
+	};
+}
+/** Undo for a dinner taken off: events, as the Sheet returned them (none from an older script: no Undo). */
+function undoClear(day, title, events) {
+	return events && events.length ? undoBy(function () { return call("restoreDinner", { day: day, events: events }); }, title + " is back on") : null;
 }
 function loading(where) { where.textContent = ""; where.appendChild(el("div", { class: "loading" }, "Loading\u2026")); }
 function showError(where, err, retry) {
@@ -446,30 +473,47 @@ var side = document.getElementById("side");
 var current = { name: "week", args: {} };
 var cache = { week: null, weekAt: 0, plan: null };
 
-var stack = [];
+/*
+ * The phone's Back button and the app's own work on the same list, the browser's history. Each
+ * entry is { name, args, n }: n is how many of the app's screens come before it, so the app's Back
+ * knows whether there is one. An open panel (openSheet) has an entry too, so the phone's Back
+ * closes the panel and leaves the screen behind it alone.
+ */
+var sheetOpen = null; // the open panel: { drop() takes it off the screen, close() }
+var sheetEntry = false; // the newest history entry is a panel's
+var leavingSheet = null; // going back over a closed panel's entry: what to do once that's done
 function hashFor(name, args) {
 	var keys = Object.keys(args || {}).filter(function (k) { return args[k] !== "" && args[k] !== null && args[k] !== undefined; });
 	return "#" + name + (keys.length ? "?" + keys.map(function (k) { return k + "=" + encodeURIComponent(args[k]); }).join("&") : "");
 }
+function depth() { try { return (history.state && history.state.n) || 0; } catch (e) { return 0; } }
 function go(name, args, replace) {
+	if (leavingSheet) { leavingSheet.push(function () { go(name, args, replace); }); return; }
+	if (sheetOpen) sheetOpen.drop();
 	current = { name: name, args: args || {} };
-	if (replace && stack.length) stack[stack.length - 1] = current; else stack.push(current);
-	if (stack.length > 30) stack.shift();
-	try { history[replace ? "replaceState" : "pushState"](current, "", hashFor(name, args)); } catch (e) { /* ignore */ }
+	var over = replace || sheetEntry; // a panel's entry is used for the screen it led to
+	sheetEntry = false;
+	try { history[over ? "replaceState" : "pushState"]({ name: name, args: current.args, n: depth() + (over ? 0 : 1) }, "", hashFor(name, args)); } catch (e) { /* ignore */ }
 	show();
 }
 
 /** The app's own Back button: the previous screen, or This week. */
 function back() {
-	stack.pop();
-	var prev = stack.pop() || { name: "week", args: {} };
-	go(prev.name, prev.args);
+	if (leavingSheet) { leavingSheet.push(back); return; }
+	if (depth() > 0) history.back(); else go("week", {}, true);
 }
 
-/** The phone's Back button or gesture. */
+/** The phone's Back button or gesture (and the app's, through back()). */
 window.addEventListener("popstate", function (e) {
-	current = e.state && e.state.name ? e.state : parseHash(location.hash);
-	stack.pop();
+	if (leavingSheet) { // that was us, tidying up after a panel
+		var then = leavingSheet;
+		leavingSheet = null;
+		then.forEach(function (fn) { fn(); });
+		return;
+	}
+	if (sheetOpen) { sheetEntry = false; sheetOpen.drop(); return; }
+	sheetEntry = false;
+	current = e.state && e.state.name ? { name: e.state.name, args: e.state.args || {} } : parseHash(location.hash);
 	show();
 });
 
@@ -489,6 +533,8 @@ function renderNav() {
 
 function show() {
 	screenToken++;
+	if (sheetOpen) sheetOpen.close();
+	keepAwake(current.name === "recipe");
 	renderNav();
 	main.classList.toggle("plain", false);
 	main.style.opacity = ""; // a save dims the screen while it works
@@ -669,24 +715,30 @@ function removeButton(label, remove, text) {
 	return b;
 }
 
+/** After a change to this week: draws the week again, or a recipe (it may be that night's). Any other screen keeps what's on it and gets the side list. */
+function showChange() {
+	if (current.name === "week" || current.name === "recipe") show();
+	else if (wide.matches) renderSide();
+}
+
 /** Week screen: takes a night's dinner off (today or later), shown at once, then saved. */
 function clearWeekDay(w, d) {
 	var title = d.dinner.title;
 	var was = d.dinner;
 	d.dinner = null;
 	if (d.isToday) w.tonightPhoto = null;
-	var redraw = function () { keepWeek(w); storePut(storeKey("week", { offset: 0 }), w); show(); };
+	var redraw = function () { keepWeek(w); storePut(storeKey("week", { offset: 0 }), w); showChange(); };
 	redraw();
-	return call("clearDinner", { day: d.key }).then(function () {
+	return call("clearDinner", { day: d.key, expect: expectOf(was) }).then(function (res) {
 		// the week shown while it saved may have been fetched before the change: show it again
 		changed();
 		redraw();
-		toast(title + " taken off " + d.dow + " " + d.num + ": the night is free");
+		toast(title + " taken off " + d.dow + " " + d.num + ": the night is free", undoClear(d.key, title, res.events));
 	}).catch(function (e) {
 		d.dinner = was;
 		changed();
-		show();
-		toast("It wasn't removed: " + e.message);
+		showChange();
+		toast(whyNot("It wasn't removed: ", e));
 	});
 }
 
@@ -794,18 +846,19 @@ function swapWeekDays(w, keyA, keyB) {
 	var b = w.days.filter(function (d) { return d.key === keyB; })[0];
 	if (!a || !b || a.isPast || b.isPast || (!a.dinner && !b.dinner)) return;
 	var name = function (d) { return d.dow + " " + d.num; };
+	var wasA = expectOf(a.dinner), wasB = expectOf(b.dinner);
 	var t = a.dinner; a.dinner = b.dinner; b.dinner = t;
 	if (a.isToday || b.isToday) w.tonightPhoto = null; // tonight's photo was the other dinner's
-	var redraw = function () { keepWeek(w); storePut(storeKey("week", { offset: 0 }), w); show(); };
+	var redraw = function () { keepWeek(w); storePut(storeKey("week", { offset: 0 }), w); showChange(); };
 	redraw();
-	swapQueued(keyA, keyB).then(function () {
+	swapQueued(keyA, keyB, wasA, wasB).then(function () {
 		changed();
 		redraw();
-		toast("Swapped " + name(a) + " and " + name(b));
+		toast("Swapped " + name(a) + " and " + name(b), undoBy(function () { return swapQueued(keyA, keyB, wasB, wasA); }, "Swapped back"));
 	}).catch(function (e) {
 		changed();
-		show();
-		toast("The swap wasn't saved: " + e.message);
+		showChange();
+		toast(whyNot("The swap wasn't saved: ", e));
 	});
 }
 
@@ -1001,10 +1054,10 @@ function addToNight(r) {
 		var nightsEl = el("div", { class: "stack", style: "gap:10px" }, el("div", { class: "small muted" }, "Loading the nights\u2026"));
 		var pick = function (d) {
 			close();
-			call("setDinner", { day: d.key, choice: { recipeId: r.id, name: name } }).then(function () {
+			call("setDinner", { day: d.key, choice: { recipeId: r.id, name: name }, expect: expectOf(d.dinner) }).then(function () {
 				changed();
 				toast(name + " on " + d.dow + " " + d.num + (d.dinner ? " (instead of " + d.dinner.title + ")" : ""));
-			}).catch(function (e) { toast("It wasn't saved: " + e.message); });
+			}).catch(function (e) { toast(whyNot("It wasn't saved: ", e)); });
 		};
 		var weekOf = function (w, label) {
 			freshDays(w);
@@ -1036,14 +1089,18 @@ function addToNight(r) {
 /* ---------------- baking ----------------
  * A baking recipe (Type "Baking" in the Sheet) is never a dinner: it goes on a day beside the
  * dinner, as its own calendar entry, and its ingredients go on that week's shopping list. */
-function bakeSaved(r, msg) {
+function bakeSaved(r, msg, undo) {
 	changed();
 	storeForget(["recipe:" + JSON.stringify({ id: r.id }).slice(0, -1)]);
-	toast(msg);
 	if (current.name === "recipe" && current.args.id === r.id) show();
+	toast(msg, undo);
 }
 function takeOffBake(r, key, label) {
-	return call("removeBake", { day: key, recipeId: r.id }).then(function () { bakeSaved(r, r.title + " taken off " + label); })
+	return call("removeBake", { day: key, recipeId: r.id }).then(function () {
+		bakeSaved(r, r.title + " taken off " + label, function () {
+			call("addBake", { day: key, recipeId: r.id }).then(function () { bakeSaved(r, r.title + " is back on " + label); }).catch(function (e) { toast("It couldn't be undone: " + e.message); });
+		});
+	})
 		.catch(function (e) { toast("It wasn't changed: " + e.message); });
 }
 /** On the recipe screen: the days from today it's planned for, each with Take off. */
@@ -1100,7 +1157,9 @@ function bakeOnDay(r) {
 /* ---------------- quick edit ---------------- */
 function screenEdit(id, dayKey) {
 	loading(main);
+	var token = screenToken;
 	call("recipe", { id: id }).then(function (r) {
+		if (token !== screenToken) return; // moved to another screen while it loaded
 		var minutes = r.minutes || 30;
 		var newPhoto = null;
 		var mins = el("input", { id: "mins", class: "field mins", type: "number", inputmode: "numeric", min: "1", max: "600", value: String(minutes) });
@@ -1129,7 +1188,9 @@ function screenEdit(id, dayKey) {
 			call("saveEdit", { id: r.id, changes: { minutes: Number(mins.value), notes: notes.value, photo: newPhoto } }).then(function () {
 				storeForget(["recipe:" + JSON.stringify({ id: r.id }).slice(0, -1), "recipes", "week"]);
 				toast("Saved. The fridge updates within 15 minutes.");
-				go("recipe", { id: r.id, day: dayKey || "" }, true);
+				if (token !== screenToken) return;
+				if (depth() > 0) back(); // to the recipe it was opened from
+				else go("recipe", { id: r.id, day: dayKey || "" }, true);
 			}).catch(function (e) {
 				save.disabled = false;
 				save.textContent = "Save";
@@ -1157,7 +1218,7 @@ function screenEdit(id, dayKey) {
 			save,
 			el("p", { class: "small muted", style: "margin:0" }, "Ingredients and method are changed in the Dinner recipes Sheet, so the amounts stay in one place.")
 		]);
-	}).catch(function (e) { showError(main, e, function () { screenEdit(id, dayKey); }); });
+	}).catch(function (e) { if (token === screenToken) showError(main, e, function () { screenEdit(id, dayKey); }); });
 }
 
 /** Phone photos are big: shrink to fit 640px and save as JPEG. */
@@ -1182,33 +1243,41 @@ function shrinkPhoto(file) {
 /* ---------------- swap a day ---------------- */
 function screenSwap(dayKey) {
 	loading(main);
+	var token = screenToken;
 	Promise.all([call("swapOptions", { day: dayKey }), call("recipes")]).then(function (res) {
-		var o = res[0], all = res[1].recipes;
+		if (token !== screenToken) return; // moved to another screen while it loaded
+		var o = res[0], all = res[1].recipes.filter(function (r) { return (r.types || []).indexOf("baking") === -1; }); // baking isn't a dinner
 		var busy = false;
-		var done = function (send, msg) {
+		var now = expectOf(o.now); // what's on the night, as this screen shows it
+		// undo(answer), if given, makes the Undo button's function from the Sheet's answer
+		var done = function (send, msg, undo) {
 			if (busy) return; // a second tap while the first is saving
 			busy = true;
 			main.style.opacity = "0.6";
-			send().then(function () {
+			send().then(function (res) {
 				changed();
-				toast(msg);
-				go("week", {}, true);
+				if (token === screenToken) go("week", {}, true);
+				toast(msg, undo ? undo(res) : null);
 			}).catch(function (e) {
 				busy = false;
-				main.style.opacity = "";
+				if (e.code === "CHANGED") changed();
+				if (token === screenToken) {
+					main.style.opacity = "";
+					if (e.code === "CHANGED") show(); // with what's on the night now
+				}
 				toast(e.message || "Couldn't save");
 			});
 		};
-		var put = function (r) { return function () { done(function () { return call("setDinner", { day: dayKey, choice: { recipeId: r.id } }); }, r.title + " is on " + o.day.label); }; };
+		var put = function (r) { return function () { done(function () { return call("setDinner", { day: dayKey, choice: { recipeId: r.id }, expect: now }); }, r.title + " is on " + o.day.label); }; };
 		var results = el("div", { class: "stack" });
-		var search = el("input", { id: "find", class: "field", type: "search", placeholder: "Type a name, e.g. soup", autocomplete: "off" });
+		var search = el("input", { id: "find", class: "field", type: "search", placeholder: "A name or an ingredient, e.g. leek", autocomplete: "off" });
 		search.addEventListener("input", function () {
-			var q = search.value.trim().toLowerCase();
+			var q = search.value.trim();
 			results.textContent = "";
 			if (q.length < 2) return;
-			var hits = all.filter(function (r) { return r.title.toLowerCase().indexOf(q) !== -1; }).slice(0, 8);
+			var hits = byRank(findRecipes(all, q)).slice(0, 8);
 			if (!hits.length) results.appendChild(el("div", { class: "small muted" }, "No recipe matches \u201c" + search.value.trim() + "\u201d"));
-			hits.forEach(function (r) { results.appendChild(pickCard(r, r.minutes ? r.minutes + " min" : "", put(r))); });
+			hits.forEach(function (h) { results.appendChild(pickCard(h.r, [h.r.minutes ? h.r.minutes + " min" : "", h.note].filter(Boolean).join(" \u00b7 "), put(h.r))); });
 		});
 		var others = o.others.filter(function (x) { return !x.isPast; });
 		var later = o.later || [];
@@ -1216,7 +1285,7 @@ function screenSwap(dayKey) {
 		// a night to move to (empty) or swap with (taken)
 		var nightBtn = function (x) {
 			var msg = !o.now ? x.title + " moved to " + o.day.label : x.title ? "Swapped " + o.day.label + " and " + x.label : nowTitle + " moved to " + x.label;
-			return el("button", { type: "button", disabled: !o.now && !x.title ? true : null, onclick: function () { done(function () { return swapQueued(dayKey, x.key); }, msg); } },
+			return el("button", { type: "button", disabled: !o.now && !x.title ? true : null, onclick: function () { done(function () { return swapQueued(dayKey, x.key, now, expectOf(x)); }, msg, function () { return undoBy(function () { return swapQueued(dayKey, x.key, expectOf(x), now); }, "Put back as it was"); }); } },
 				el("b", null, x.label), el("span", { class: x.title ? "" : "muted" }, x.title || (o.now ? "Free \u00b7 move it here" : "Nothing planned")));
 		};
 		// not having it tonight: push the week back a night, or take it off
@@ -1224,10 +1293,12 @@ function screenSwap(dayKey) {
 		if (o.now && !o.day.isPast) {
 			var push = o.push || {};
 			var pushBtn = el("button", { type: "button", class: "btn primary", disabled: push.error ? true : null,
-				onclick: function () { done(function () { return call("pushBack", { day: dayKey }); }, "Pushed back a night: " + (push.moves || []).map(function (m) { return m.title + " on " + m.toLabel; }).join(", ")); } },
+				onclick: function () { done(function () { return call("pushBack", { day: dayKey, moves: (push.moves || []).map(function (m) { return { title: m.title, to: m.to }; }) }); }, "Pushed back a night: " + (push.moves || []).map(function (m) { return m.title + " on " + m.toLabel; }).join(", "),
+					function (res) { return undoBy(function () { return call("undoPush", { moves: res.moves }); }, "Put back as it was"); }); } },
 				icon("swap"), "Push back a day");
 			var removeBtn = removeButton("Take " + nowTitle + " off " + o.day.label, function () {
-				done(function () { return call("clearDinner", { day: dayKey }); }, nowTitle + " taken off " + o.day.label + ": the night is free");
+				done(function () { return call("clearDinner", { day: dayKey, expect: now }); }, nowTitle + " taken off " + o.day.label + ": the night is free",
+					function (res) { return undoClear(dayKey, nowTitle, res.events); });
 			}, "Remove: leave the night free");
 			notTonight = el("section", { class: "stack" }, el("h2", null, "Not having it?"),
 				el("div", { class: "stack", style: "gap:8px" }, pushBtn,
@@ -1251,11 +1322,11 @@ function screenSwap(dayKey) {
 			el("section", { class: "stack" }, el("label", { for: "find", class: "lab", style: "font-size:15px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)" }, "Or find a recipe"), search, results),
 			el("section", { class: "stack" }, el("h2", null, "Something else"),
 				otherDinner(o.noCooking || NO_COOKING, function (t, quick) {
-					done(function () { return call("setDinner", { day: dayKey, choice: quick ? { noCooking: t } : { text: t } }); }, t + " on " + o.day.label);
+					done(function () { return call("setDinner", { day: dayKey, choice: quick ? { noCooking: t } : { text: t }, expect: now }); }, t + " on " + o.day.label);
 				})),
 			el("p", { class: "small muted", style: "margin:0" }, "Your choice goes straight into the Dinners calendar and onto the fridge.")
 		]);
-	}).catch(function (e) { showError(main, e, function () { screenSwap(dayKey); }); });
+	}).catch(function (e) { if (token === screenToken) showError(main, e, function () { screenSwap(dayKey); }); });
 }
 
 function pickCard(r, sub, onclick) {
@@ -1344,8 +1415,10 @@ function drawPool(pool, size, share, skip) {
 function screenPlan() {
 	var ready = planReady();
 	loading(main);
+	var token = screenToken;
 	if (!ready) main.querySelector(".loading").textContent = "Finding suggestions…";
 	busyTrack(loadPlan(false)).then(function (o) {
+		if (token !== screenToken) return; // moved to another screen while it loaded
 		if (!o.pool) throw new Error("The Sheet's script needs updating: paste the new App.gs and deploy a new version.");
 		var start = o.week.start;
 		var draft = loadDraft(start) || {};
@@ -1375,26 +1448,38 @@ function screenPlan() {
 		o.days.forEach(function (d) { if (d.dinner) delete picks[d.key]; });
 		var keep = function () { saveDraft(start, { picks: picks, shown: shown }); };
 		// drag a night onto another to swap them; dinners already in the calendar move there too
-		var swapNights = function (keyA, keyB) {
+		var flipPicks = function (from) {
+			return function (keyA, keyB) {
+				var p = from[keyA]; if (from[keyB]) from[keyA] = from[keyB]; else delete from[keyA];
+				if (p) from[keyB] = p; else delete from[keyB];
+			};
+		};
+		var swapNights = function (keyA, keyB, undoing) {
 			var a = o.days.filter(function (d) { return d.key === keyA; })[0];
 			var b = o.days.filter(function (d) { return d.key === keyB; })[0];
 			if (!a || !b || (!a.dinner && !b.dinner && !picks[keyA] && !picks[keyB])) return;
-			var flip = function () {
-				var t = a.dinner; a.dinner = b.dinner; b.dinner = t;
-				var p = picks[keyA]; if (picks[keyB]) picks[keyA] = picks[keyB]; else delete picks[keyA];
-				if (p) picks[keyB] = p; else delete picks[keyB];
-				keep(); draw();
+			var wasA = expectOf(a.dinner), wasB = expectOf(b.dinner);
+			var saved = Boolean(wasA || wasB); // dinners in the calendar move there too
+			var t = a.dinner; a.dinner = b.dinner; b.dinner = t;
+			flipPicks(picks)(keyA, keyB);
+			keep(); draw();
+			var both = a.dayName + " and " + b.dayName;
+			var undo = undoing ? null : function () {
+				if (token === screenToken) { swapNights(keyA, keyB, true); return; } // still on this plan
+				var d = loadDraft(start);
+				if (d && d.picks) { flipPicks(d.picks)(keyA, keyB); saveDraft(start, d); }
+				undoBy(function () { return saved ? swapQueued(keyA, keyB, wasB, wasA) : Promise.resolve(); }, "Swapped back")();
 			};
-			flip();
-			if (!a.dinner && !b.dinner) { toast("Swapped " + a.dayName + " and " + b.dayName); return; }
-			swapQueued(keyA, keyB).then(function () {
+			var said = undoing ? "Swapped back" : "Swapped " + both;
+			if (!saved) { toast(said, undo); return; }
+			swapQueued(keyA, keyB, wasA, wasB).then(function () {
 				changed();
-				toast("Swapped " + a.dayName + " and " + b.dayName + " (in the calendar too)");
+				toast(said + (undoing ? "" : " (in the calendar too)"), undo);
 			}).catch(function (e) {
 				// the calendar is as it was: show it again from there (the picks stay as moved)
 				changed();
-				toast("The swap wasn't saved: " + e.message);
-				if (current.name === "plan") show();
+				toast(whyNot("The swap wasn't saved: ", e));
+				if (token === screenToken) show();
 			});
 		};
 
@@ -1429,14 +1514,15 @@ function screenPlan() {
 		var takeOffBtn = function (d) {
 			return removeButton("Take " + d.dinner.title + " off " + d.dayName, function () {
 				var title = d.dinner.title;
-				return call("clearDinner", { day: d.key }).then(function () {
+				return call("clearDinner", { day: d.key, expect: expectOf(d.dinner) }).then(function (res) {
 					changed();
 					d.dinner = null;
-					toast(title + " taken off " + d.dayName + ": the night is free");
-					if (current.name === "plan") draw();
+					toast(title + " taken off " + d.dayName + ": the night is free", undoClear(d.key, title, res.events));
+					if (token === screenToken) draw();
 				}).catch(function (e) {
-					toast("It wasn't removed: " + e.message);
-					if (current.name === "plan") draw();
+					toast(whyNot("It wasn't removed: ", e));
+					if (e.code === "CHANGED") changed();
+					if (token === screenToken) { if (e.code === "CHANGED") { keep(); show(); } else draw(); }
 				});
 			});
 		};
@@ -1481,19 +1567,8 @@ function screenPlan() {
 			});
 		};
 
-		var sheet = function (title, body) {
-			var overlay;
-			var close = function () { overlay.remove(); };
-			overlay = el("div", { class: "overlay", onclick: function (e) { if (e.target === overlay) close(); } },
-				el("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": title },
-					el("div", { class: "row" }, el("h2", { style: "color:var(--text);font-size:20px;letter-spacing:0;text-transform:none" }, title),
-						el("button", { type: "button", class: "x", "aria-label": "Close", onclick: close }, "×")),
-					body(close)));
-			document.body.appendChild(overlay);
-			return overlay;
-		};
 		var other = function (d) {
-			var ov = sheet(d.dayName + ": something else", function (close) {
+			var ov = openSheet(d.dayName + ": something else", function (close) {
 				return otherDinner(NO_COOKING, function (t) { picks[d.key] = { text: t }; keep(); draw(); close(); toast(t + " on " + d.dayName); });
 			});
 			var inp = ov.querySelector("input");
@@ -1504,20 +1579,16 @@ function screenPlan() {
 			var free = o.days.filter(function (d) { return !d.dinner && !picks[d.key]; });
 			var on = pickedDay(r.id);
 			var body = el("div", { class: "stack" }, el("div", { class: "loading" }, "Loading…"));
-			var close = function () { overlay.remove(); };
-			var overlay = el("div", { class: "overlay", onclick: function (e) { if (e.target === overlay) close(); } },
-				el("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": r.title },
-					el("div", { class: "row" }, el("h2", { style: "color:var(--text);font-size:20px;letter-spacing:0;text-transform:none" }, r.title),
-						el("button", { type: "button", class: "x", "aria-label": "Close", onclick: close }, "×")),
-					body,
+			openSheet(r.title, function (close) {
+				return [body,
 					el("div", { class: "stack", style: "gap:8px" },
 						el("h2", null, on ? "On " + dayOf(on).dayName : "Put it on"),
 						on ? el("button", { type: "button", class: "btn", onclick: function () { delete picks[on]; keep(); draw(); close(); } }, "Take it off " + dayOf(on).dayName)
 							: free.length ? el("div", { class: "daygrid" }, free.map(function (d) {
 								return el("button", { type: "button", onclick: function () { picks[d.key] = { id: r.id, title: r.title, marked: r.marked, minutes: r.minutes }; keep(); draw(); close(); toast(r.title + " on " + d.dayName); } }, d.label);
 							})) : el("div", { class: "small muted" }, "Every night is planned. Remove one with × to make room.")),
-					el("button", { type: "button", class: "btn", onclick: function () { close(); go("recipe", { id: r.id }); } }, icon("open"), "Open the full recipe")));
-			document.body.appendChild(overlay);
+					el("button", { type: "button", class: "btn", onclick: function () { keep(); go("recipe", { id: r.id }); } }, icon("open"), "Open the full recipe")];
+			});
 			call("recipe", { id: r.id }).then(function (full) {
 				body.textContent = "";
 				add(body, [
@@ -1558,7 +1629,7 @@ function screenPlan() {
 				toast(res.saved.length + " dinner" + (res.saved.length === 1 ? "" : "s") + " saved" +
 					(taken ? ". " + taken + " night" + (taken === 1 ? " was" : "s were") + " already taken" : "") +
 					(gone ? ". " + gone + " recipe" + (gone === 1 ? " isn't" : "s aren't") + " in the Sheet any more, so " + (gone === 1 ? "its night was" : "their nights were") + " left empty" : ""));
-				go("plan", {}, true);
+				if (token === screenToken) go("plan", {}, true);
 			}).catch(function (e) { toast(e.message); draw(); });
 		});
 
@@ -1581,7 +1652,7 @@ function screenPlan() {
 					changed();
 					toast(res.saved.length + " dinner" + (res.saved.length === 1 ? "" : "s") + " saved for this week" +
 						(res.skipped.length ? ". " + res.skipped.length + " night" + (res.skipped.length === 1 ? " was" : "s were") + " already taken" : ""));
-					go("plan", {}, true);
+					if (token === screenToken) go("plan", {}, true);
 				}).catch(function (e) { saveLost.disabled = false; saveLost.textContent = saveLabel; toast(e.message); });
 			});
 			lostNote = el("div", { class: "notice", role: "status" },
@@ -1604,7 +1675,7 @@ function screenPlan() {
 			el("div", { class: "stack savebar" }, saveBtn,
 				el("div", { class: "small muted", style: "text-align:center" }, "Empty nights stay empty. Saving puts the dinners in the calendar, and on the fridge."))
 		]);
-	}).catch(function (e) { showError(main, e, screenPlan); });
+	}).catch(function (e) { if (token === screenToken) showError(main, e, screenPlan); });
 }
 
 /* ---------------- all recipes ---------------- */
@@ -1621,7 +1692,7 @@ function screenRecipes() {
 		var f = listState.filter;
 		var list = el("div", { class: "list" });
 		var shown = el("span", { class: "small muted" });
-		var search = el("input", { id: "rsearch", class: "field", type: "search", placeholder: "Search recipes", autocomplete: "off", value: listState.q });
+		var search = el("input", { id: "rsearch", class: "field", type: "search", placeholder: "Search by name or ingredient", autocomplete: "off", value: listState.q });
 		var sort = el("select", { class: "sortsel", "aria-label": "Sort" },
 			el("option", { value: "az" }, "A\u2013Z"),
 			el("option", { value: "most", disabled: res.counted ? null : "" }, "Most often"),
@@ -1629,14 +1700,16 @@ function screenRecipes() {
 		if (!res.counted && listState.sort !== "az") listState.sort = "az";
 		sort.value = listState.sort;
 		var draw = function () {
-			var q = search.value.trim().toLowerCase();
 			listState.q = search.value;
-			var rows = res.recipes.filter(function (r) { return matchFilter(r, f) && (!q || r.title.toLowerCase().indexOf(q) !== -1); });
+			var notes = {}; // why a recipe was found, when it isn't its title
+			var ranks = {};
+			var rows = findRecipes(res.recipes.filter(function (r) { return matchFilter(r, f); }), search.value).map(function (h) { notes[h.r.id] = h.note; ranks[h.r.id] = h.rank; return h.r; });
 			var bySort = listState.sort;
 			if (bySort !== "az") rows = rows.slice().sort(function (a, b) {
 				var d = bySort === "most" ? b.count - a.count : a.count - b.count;
 				return d || (bySort === "least" ? String(a.last || "").localeCompare(String(b.last || "")) : 0) || a.title.localeCompare(b.title);
 			});
+			if (search.value.trim()) rows = byRank(rows.map(function (r) { return { r: r, rank: ranks[r.id] }; })).map(function (h) { return h.r; });
 			shown.textContent = rows.length === res.recipes.length ? res.recipes.length + " in the Sheet" : rows.length + " of " + res.recipes.length;
 			list.textContent = "";
 			if (!rows.length) list.appendChild(el("div", { class: "small muted", style: "padding:14px 0" }, "No recipes match."));
@@ -1645,7 +1718,8 @@ function screenRecipes() {
 				list.appendChild(el("button", { type: "button", onclick: function () { go("recipe", { id: r.id }); } },
 					el("span", { class: "rt" },
 						el("span", { style: "font-weight:700" }, r.title),
-						freq ? el("span", { class: "small muted" }, freq) : null),
+						freq ? el("span", { class: "small muted" }, freq) : null,
+						notes[r.id] ? el("span", { class: "small muted" }, notes[r.id]) : null),
 					el("span", { class: "small muted meta" },
 						r.hasPhoto ? el("span", { class: "cam", title: "Has a photo", "aria-label": "Has a photo", role: "img", html: ICONS.camera }) : null,
 						r.marked ? el("b", { style: "color:var(--mark)" }, badgeText("")) : null,
@@ -1667,19 +1741,111 @@ function screenRecipes() {
 	}, function (e) { showError(main, e, screenRecipes); });
 }
 
-/** A small panel up from the bottom of the screen: openSheet("Title", function (close) { return content; }) */
+/**
+ * A small panel up from the bottom of the screen: openSheet("Title", function (close) { return content; }).
+ * The phone's Back, a laptop's Escape, the × and a tap outside all close it.
+ */
 function openSheet(title, body) {
-	var overlay;
-	var onKey = function (e) { if (e.key === "Escape") close(); }; // a laptop's Escape closes it too
-	var close = function () { overlay.remove(); document.removeEventListener("keydown", onKey); };
+	var overlay, me;
+	var onKey = function (e) { if (e.key === "Escape") close(); };
+	var drop = function () {
+		overlay.remove();
+		document.removeEventListener("keydown", onKey);
+		if (sheetOpen === me) sheetOpen = null;
+	};
+	var close = function () {
+		if (sheetOpen !== me) return;
+		drop();
+		// take its history entry away, unless a screen or another panel is opened straight after
+		Promise.resolve().then(function () {
+			if (!sheetEntry || sheetOpen || leavingSheet) return;
+			sheetEntry = false;
+			leavingSheet = [];
+			history.back();
+		});
+	};
+	me = { drop: drop, close: close };
 	document.addEventListener("keydown", onKey);
 	overlay = el("div", { class: "overlay", onclick: function (e) { if (e.target === overlay) close(); } },
 		el("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": title },
 			el("div", { class: "row" }, el("h2", { style: "color:var(--text);font-size:20px;letter-spacing:0;text-transform:none" }, title),
 				el("button", { type: "button", class: "x", "aria-label": "Close", onclick: close }, "\u00d7")),
 			body(close)));
+	if (sheetOpen) sheetOpen.drop();
+	sheetOpen = me;
 	document.body.appendChild(overlay);
+	var enter = function () {
+		if (sheetOpen !== me || sheetEntry) return;
+		try { history.pushState({ name: current.name, args: current.args, n: depth() + 1, sheet: true }, "", location.href); sheetEntry = true; } catch (e) { /* Back leaves the screen, then */ }
+	};
+	if (leavingSheet) leavingSheet.push(enter); else enter();
 	return overlay;
+}
+
+/* ---------------- keeping the screen on ----------------
+ * While a recipe is open the phone doesn't dim or lock (if the browser can do that), until an hour
+ * after the last touch, so one left open doesn't run the battery down. */
+var AWAKE_MS = 60 * 60 * 1000;
+var wakeLock = null, wakeAsking = false, wakeWanted = false, lastTouch = Date.now();
+function keepAwake(on) {
+	if (on !== undefined) { wakeWanted = on; if (on) lastTouch = Date.now(); }
+	var should = wakeWanted && document.visibilityState !== "hidden" && Date.now() - lastTouch < AWAKE_MS;
+	if (!should) {
+		if (wakeLock) { var was = wakeLock; wakeLock = null; was.release().catch(function () { /* gone already */ }); }
+		return;
+	}
+	if (wakeLock || wakeAsking || !("wakeLock" in navigator)) return;
+	wakeAsking = true;
+	navigator.wakeLock.request("screen").then(function (lock) {
+		wakeAsking = false;
+		wakeLock = lock;
+		lock.addEventListener("release", function () { if (wakeLock === lock) wakeLock = null; }); // the phone took it back (another app opened)
+		keepAwake(); // moved on while it was being asked for
+	}).catch(function () { wakeAsking = false; }); // battery saver, say: the phone does as usual
+}
+document.addEventListener("visibilitychange", function () { keepAwake(); });
+document.addEventListener("pointerdown", function () { lastTouch = Date.now(); if (wakeWanted && !wakeLock) keepAwake(); }, { capture: true, passive: true });
+setInterval(function () { keepAwake(); }, 60 * 1000);
+
+/* ---------------- finding a recipe ----------------
+ * By its title, another name for it, or what's in it: "leek" finds everything with leeks, and
+ * "chicken leek" what has both. Each result: { r, rank (0 title, 1 other name, 2 ingredients), note }. */
+function findRecipes(list, text) {
+	var q = FridgeShop.plain(text);
+	if (!q) return list.map(function (r) { return { r: r, rank: 0, note: "" }; });
+	var words = q.split(" ");
+	// an ingredient has a word when one of its words starts with it, whichever is the plural
+	var inItem = function (item, w) {
+		if (w.length < 3) return false;
+		var one = FridgeShop.itemKey(w);
+		return FridgeShop.plain(item).split(" ").some(function (x) { return x.indexOf(w) === 0 || x.indexOf(one) === 0; });
+	};
+	var out = [];
+	list.forEach(function (r) {
+		var title = FridgeShop.plain(r.title);
+		if (title.indexOf(q) !== -1) { out.push({ r: r, rank: 0, note: "" }); return; }
+		var other = (r.aliases || []).filter(function (a) { return FridgeShop.plain(a).indexOf(q) !== -1; })[0];
+		if (other) { out.push({ r: r, rank: 1, note: "Also called " + titleCase(other) }); return; }
+		var names = [title].concat((r.aliases || []).map(FridgeShop.plain)).join(" ");
+		var has = [];
+		var all = (r.items || []).filter(function (i) { return words.every(function (w) { return inItem(i, w); }); });
+		if (all.length) has = all.slice(0, 2);
+		else {
+			var ok = words.every(function (w) {
+				if (names.indexOf(w) !== -1) return true;
+				var hit = (r.items || []).filter(function (i) { return inItem(i, w); })[0];
+				if (hit && has.indexOf(hit) === -1) has.push(hit);
+				return Boolean(hit);
+			});
+			if (!ok) return;
+		}
+		out.push({ r: r, rank: has.length ? 2 : 0, note: has.length ? "Has " + has.map(function (h) { return h.toLowerCase(); }).join(", ") : "" });
+	});
+	return out;
+}
+/** Titles first, then other names, then ingredients; the list's own order within each. */
+function byRank(found) {
+	return found.map(function (x, i) { return { x: x, i: i }; }).sort(function (a, b) { return a.x.rank - b.x.rank || a.i - b.i; }).map(function (y) { return y.x; });
 }
 
 /* ---------------- shopping ---------------- */
@@ -1733,7 +1899,9 @@ function screenShopping() {
 		var stateOf = function (saved) {
 			var qtys = {};
 			Object.keys(saved.qtys || {}).forEach(function (k) { qtys[FridgeShop.itemKey(k)] = saved.qtys[k]; });
-			return { unticked: saved.unticked.slice(), ticked: (saved.ticked || []).slice(), added: saved.added.slice(), qtys: qtys, got: (saved.got || []).slice() };
+			var gotQtys = {}; // how much was needed of each thing when it was bought
+			Object.keys(saved.gotQtys || {}).forEach(function (k) { gotQtys[FridgeShop.itemKey(k)] = saved.gotQtys[k]; });
+			return { unticked: saved.unticked.slice(), ticked: (saved.ticked || []).slice(), added: saved.added.slice(), qtys: qtys, got: (saved.got || []).slice(), gotQtys: gotQtys };
 		};
 		var state = stateOf(s.saved);
 		pending.forEach(function (op) { applyShopChange(state, op); });
@@ -1772,11 +1940,11 @@ function screenShopping() {
 
 		var build = function () {
 			list = FridgeShop.buildList({ dinners: s.dinners, recipes: s.recipes, household: s.household, regulars: s.regulars,
-				added: state.added, unticked: state.unticked, ticked: state.ticked, qtys: state.qtys, got: state.got, sections: s.sections, order: s.order });
+				added: state.added, unticked: state.unticked, ticked: state.ticked, qtys: state.qtys, got: state.got, gotQtys: state.gotQtys, sections: s.sections, order: s.order });
 		};
 		var rowsToSave = function () {
 			var rows = [];
-			list.groups.forEach(function (g) { g.items.forEach(function (x) { rows.push({ buy: x.ticked, item: x.name, qty: x.qty, section: x.section, from: x.from, own: x.own, got: x.got }); }); });
+			list.groups.forEach(function (g) { g.items.forEach(function (x) { rows.push({ buy: x.ticked, item: x.name, qty: x.qty, section: x.section, from: x.from, own: x.own, got: x.got, gotQty: x.gotQty }); }); });
 			return rows;
 		};
 		var sigOf = function (rows) { return rows.map(function (x) { return [x.item, x.qty, x.buy ? 1 : 0].concat(x.own ? [x.own] : []).concat(x.got ? ["got"] : []).join("|"); }).join("\n"); };
@@ -1818,7 +1986,7 @@ function screenShopping() {
 				base = res && typeof res.sig === "string" ? res.sig : sigOf(rows);
 				var qtys = {};
 				list.groups.forEach(function (g) { g.items.forEach(function (x) { if (x.own) qtys[x.name] = x.own; }); });
-				s.saved = { any: true, unticked: state.unticked.slice(), ticked: state.ticked.slice(), added: state.added.slice(), qtys: qtys, got: state.got.slice(), sig: base };
+				s.saved = { any: true, unticked: state.unticked.slice(), ticked: state.ticked.slice(), added: state.added.slice(), qtys: qtys, got: state.got.slice(), gotQtys: Object.assign({}, state.gotQtys), sig: base };
 				keepCopy();
 				if (again) { again = false; send(); }
 			}).catch(function (e) {
@@ -1895,7 +2063,7 @@ function screenShopping() {
 		};
 
 		// shopping with the app: tap things as they go in the basket
-		var gotIt = function (x, yes) { change({ op: "got", item: x.name, got: yes }); };
+		var gotIt = function (x, yes) { change({ op: "got", item: x.name, got: yes, need: x.need }); };
 		var startShop = function () { setShopMode(s.week.start); window.scrollTo(0, 0); draw(); };
 		var finishShop = function () {
 			setShopMode("");
@@ -1931,7 +2099,7 @@ function screenShopping() {
 					grid,
 					el("button", { type: "button", class: "btn primary", onclick: function () {
 						close();
-						toGet.forEach(function (x) { if (!missed[x.key]) { pending.push({ op: "got", item: x.name, got: true }); applyShopChange(state, { op: "got", item: x.name, got: true }); } });
+						toGet.forEach(function (x) { if (!missed[x.key]) { var op = { op: "got", item: x.name, got: true, need: x.need }; pending.push(op); applyShopChange(state, op); } });
 						draw(); save();
 						finishShop();
 					} }, "Done"));
@@ -1992,7 +2160,7 @@ function screenShopping() {
 							el("button", { type: "button", class: "stoggle", "aria-pressed": String(x.ticked), onclick: function () { toggle(x); } },
 								el("span", { class: "sbox", html: x.ticked ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>' : "" }),
 								el("span", { class: "stext" }, el("span", { class: "sname" }, x.label),
-									el("span", { class: "sfrom" }, (after && x.ticked ? "Still to get \u00b7 " : "") + (x.own ? "Changed from " + (x.auto || "no amount") + " \u00b7 " : "") + (x.check ? "Check the cupboard \u00b7 " : "") + x.from))),
+									el("span", { class: "sfrom" }, (x.extra ? "More than you bought \u00b7 " : after && x.ticked ? "Still to get \u00b7 " : "") + (x.own ? "Changed from " + (x.auto || "no amount") + " \u00b7 " : "") + (x.check ? "Check the cupboard \u00b7 " : "") + x.from))),
 							el("button", { type: "button", class: "qtybtn" + (x.own ? " set" : ""), "aria-label": "Change how many " + x.name, onclick: function () { editQty(x); } }, x.own ? (x.qty || x.own) : "\u00b1"),
 							x.source === "added" ? el("button", { type: "button", class: "x", "aria-label": "Take " + x.name + " off the list", onclick: function () { removeAdded(x); } }, "\u00d7") : null);
 					}))));
@@ -2182,10 +2350,10 @@ function screenShopping() {
 	});
 }
 
-/** One change to the shopping list, on its state: tick, untick, add or remove (an added thing). */
 // "Cucumber (more)", "Cucumber (more 2)": a second lot of something bought already; the thing itself is Cucumber
 function plainItemName(name) { return String(name || "").replace(/\s*\(more(?: \d+)?\)\s*$/i, "").trim(); }
 
+/** One change to the shopping list, on its state: tick, untick, add, remove (an added thing), bought or an amount. */
 function applyShopChange(state, op) {
 	var key = FridgeShop.itemKey(op.item);
 	var other = function (n) { return FridgeShop.itemKey(n) !== key; };
@@ -2201,7 +2369,9 @@ function applyShopChange(state, op) {
 		state.added = state.added.filter(function (a) { return FridgeShop.itemKey(a.item) !== key; });
 	} else if (op.op === "got") {
 		state.got = (state.got || []).filter(other);
-		if (op.got) state.got.push(op.item);
+		state.gotQtys = state.gotQtys || {};
+		delete state.gotQtys[key];
+		if (op.got) { state.got.push(op.item); if (op.need) state.gotQtys[key] = op.need; }
 	} else if (op.op === "qty") {
 		state.qtys = state.qtys || {};
 		if (op.qty) state.qtys[key] = op.qty;
